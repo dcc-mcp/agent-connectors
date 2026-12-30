@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "f3571274124d9c9be8d8035966eb7693e51a7b53",
+  "release-type": "rust",
+  "include-component-in-tag": false,
+  "draft": true,
+  "packages": {
+    "crates/agent-connectors": {
+      "component": "agent-connectors",
+      "bump-minor-pre-major": true
+    }
+  }
+}
