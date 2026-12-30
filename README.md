@@ -9,10 +9,12 @@ than requiring a browser or Node.js runtime in the core.
 
 ## Status
 
-This is a development-stage SDK contract, not a running integration service.
-It contains no live providers, OAuth token exchange, credential persistence,
-account discovery, or task scheduling. The first provider and independent
-consumer acceptance are tracked in [issue #1](https://github.com/dcc-mcp/agent-connectors/issues/1).
+This is a development-stage SDK contract with a deterministic in-memory
+`SyntheticProvider` fixture for contract verification. It contains no live
+providers, OAuth token exchange, credential persistence, account discovery
+over a network, or task scheduling. Real OAuth testing and live service
+acceptance are separate, explicitly scoped steps tracked in
+[issue #1](https://github.com/dcc-mcp/agent-connectors/issues/1).
 
 ## Build and use
 
