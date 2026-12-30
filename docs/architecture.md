@@ -45,6 +45,22 @@ cross-language provider exists; do not infer them from Rust struct layout.
   never downloads, launches or installs an adapter just because a manifest
   claims it is available.
 
+## Typed provider boundary
+
+The `Provider` trait builds on the core `Connector` contract with explicit
+`ProviderManifest` declarations, token-free `AccountBinding` references,
+capability discovery, typed read/write invocations with correlated
+`TypedReceipt` values, host-driven lease refresh/revocation, idempotent event
+deduplication (`EventEnvelope` / `EventReceipt`), and `SanitizedError`
+redaction.
+
+`SyntheticProvider` is a deterministic, in-memory fixture proving this
+boundary across a minimal Rust consumer (`examples/minimal_consumer.rs`) and
+a second independent client fixture (`tests/second_client.rs`). It performs no
+network I/O, OAuth exchange, credential storage, or scheduling. Real OAuth
+flows against disposable accounts remain a separate acceptance step owned by
+the host credential authority (CueMesh).
+
 ## First-provider acceptance
 
 1. Implement one reviewed, scoped provider using documented interfaces.

@@ -2,6 +2,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod provider;
+pub mod synthetic;
+
+pub use provider::{
+    redact_sensitive, AccountBinding, CapabilityDeclaration, ConnectionStatus, ErrorCode,
+    EventDisposition, EventEnvelope, EventReceipt, InvocationPayload, Provider, ProviderManifest,
+    ReceiptPayload, SanitizedError, TypedInvocation, TypedReceipt,
+};
+pub use synthetic::SyntheticProvider;
+
 /// A capability's declared service-side effect. The application owns authorization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
