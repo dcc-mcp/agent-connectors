@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Run optional native macOS contract tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci:macos' && format('-noop-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'ci:macos'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all -- --check
+      - run: cargo test --workspace --locked --no-default-features
+      - run: cargo test --workspace --locked --no-default-features --features mcp
+      - run: cargo test --workspace --locked --no-default-features --features oauth
+      - run: cargo test --workspace --locked --no-default-features --features process-adapter
+      - run: cargo test --workspace --locked --all-features
+      - run: cargo clippy --workspace --locked --all-features --all-targets -- -D warnings
+
+  macos:
+    if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:macos') && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'ci:macos')) || (github.event_name == 'workflow_dispatch' && inputs.macos)
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo test --workspace --locked --all-features
+      - run: cargo test --workspace --locked --no-default-features
+
+  contract:
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'ci:macos'
+    uses: dcc-mcp/.github/.github/workflows/repo-contract.yml@main
+    with:
+      profile: strict

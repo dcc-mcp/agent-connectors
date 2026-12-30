@@ -1,0 +1,15 @@
+[package]
+name = "agent-connectors"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Provider-neutral connector contract for personal agents"
+repository = "https://github.com/dcc-mcp/agent-connectors"
+publish = false
+
+[features]
+default = []
+mcp = []
+oauth = []
+process-adapter = []
