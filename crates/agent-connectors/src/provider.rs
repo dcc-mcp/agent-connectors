@@ -157,6 +157,7 @@ pub enum ErrorCode {
     Cancelled,
     Unavailable,
     InvalidInput,
+    Conflict,
     Failed,
 }
 
@@ -192,7 +193,8 @@ impl SanitizedError {
             | ErrorCode::Expired
             | ErrorCode::Revoked
             | ErrorCode::ScopeDenied
-            | ErrorCode::AccountMismatch => ConnectorError::Denied,
+            | ErrorCode::AccountMismatch
+            | ErrorCode::Conflict => ConnectorError::Denied,
             ErrorCode::Cancelled => ConnectorError::Cancelled,
             ErrorCode::Unavailable => ConnectorError::Unavailable,
             ErrorCode::InvalidInput => ConnectorError::InvalidInput,
