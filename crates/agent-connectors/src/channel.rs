@@ -31,8 +31,9 @@ pub const MAX_EVENTS: usize = 4096;
 /// Bounded provider deduplication window for event IDs and send keys.
 pub const DEDUP_WINDOW_S: u64 = 600;
 
-/// Full provider-defined namespace for event, message and send replay keys.
-type ReplayKey = (String, String, String, String, String, String);
+/// Five-field external identity namespace for mapping and replay keys.
+/// `task_identity` is the mapped target and never part of the namespace.
+type ReplayKey = (String, String, String, String, String);
 
 fn identity_replay_key(identity: &ChannelIdentity) -> ReplayKey {
     (
@@ -41,7 +42,6 @@ fn identity_replay_key(identity: &ChannelIdentity) -> ReplayKey {
         identity.tenant_id.clone(),
         identity.conversation_id.clone(),
         identity.user_id.clone(),
-        identity.task_identity.clone(),
     )
 }
 
@@ -297,7 +297,7 @@ impl ChannelProvider {
         }
         let key = identity_replay_key(&identity);
         if let Some(existing) = self.mappings.get(&key) {
-            return if existing == &identity {
+            return if existing.task_identity == identity.task_identity {
                 Ok(())
             } else {
                 Err(SanitizedError::new(

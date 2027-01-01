@@ -579,6 +579,22 @@ fn complete_identity_namespaces_prevent_mapping_replay_and_receipt_collisions() 
         .unwrap();
 
     assert_eq!(
+        code(
+            &provider
+                .map_conversation(
+                    &conn,
+                    ChannelIdentity {
+                        task_identity: "task-beta".into(),
+                        ..first.clone()
+                    },
+                    1,
+                    101,
+                )
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
         provider
             .map_conversation(&conn, first.clone(), 0, 101)
             .unwrap(),
@@ -715,4 +731,59 @@ fn complete_identity_namespaces_prevent_mapping_replay_and_receipt_collisions() 
             .conversation,
         first
     );
+}
+
+#[test]
+fn attempted_remapping_cannot_replay_a_dispatched_event() {
+    let mut provider = ChannelProvider::new(declaration()).unwrap();
+    let conn = binding(&all_scopes());
+    let mapped = identity("conv-1", "task-alpha");
+    provider
+        .map_conversation(&conn, mapped.clone(), 1, 100)
+        .unwrap();
+
+    let (event, decision) = provider
+        .receive_inbound(
+            &conn,
+            "evt-1",
+            inbound(&mapped, "msg-1", "prepare report"),
+            100,
+        )
+        .unwrap();
+    assert_eq!(event.disposition, EventDisposition::Accepted);
+    assert_eq!(decision, RouteDecision::Dispatch);
+
+    // The same external identity cannot be remapped to another task.
+    let remapped = ChannelIdentity {
+        task_identity: "task-beta".into(),
+        ..mapped.clone()
+    };
+    assert_eq!(
+        code(
+            &provider
+                .map_conversation(&conn, remapped.clone(), 1, 101)
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        code(
+            &provider
+                .prepare_draft(&conn, &remapped, 1, "key-beta", "report", 102)
+                .unwrap_err()
+        ),
+        ErrorCode::Denied
+    );
+
+    // The original event retry is still deduplicated against the same namespace.
+    let (retry, retry_decision) = provider
+        .receive_inbound(
+            &conn,
+            "evt-1",
+            inbound(&mapped, "msg-1", "prepare report"),
+            103,
+        )
+        .unwrap();
+    assert_eq!(retry.disposition, EventDisposition::Duplicate);
+    assert_eq!(retry_decision, RouteDecision::Duplicate);
 }
