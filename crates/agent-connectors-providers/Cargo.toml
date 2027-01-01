@@ -1,0 +1,25 @@
+[package]
+name = "agent-connectors-providers"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Opt-in read adapters for the agent-connectors SDK"
+repository = "https://github.com/dcc-mcp/agent-connectors"
+publish = false
+
+[features]
+default = []
+github = ["dep:serde_json"]
+outlook = ["dep:serde_json"]
+gmail = ["dep:serde_json"]
+custom-app = ["dep:serde_json"]
+
+[dependencies]
+agent-connectors = { path = "../agent-connectors" }
+serde_json = { version = "1", optional = true }
+
+[[example]]
+name = "selected_reader"
+test = true
+required-features = ["github", "outlook", "gmail", "custom-app"]
