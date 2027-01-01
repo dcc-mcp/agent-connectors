@@ -37,6 +37,13 @@ jobs:
       - run: cargo test --workspace --locked --no-default-features --features mcp
       - run: cargo test --workspace --locked --no-default-features --features oauth
       - run: cargo test --workspace --locked --no-default-features --features process-adapter
+      - name: Test each read adapter independently
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for feature in github outlook gmail custom-app; do
+            cargo test -p agent-connectors-providers --locked --no-default-features --features "$feature"
+          done
       - run: cargo test --workspace --locked --all-features
       - run: cargo clippy --workspace --locked --all-features --all-targets -- -D warnings
 

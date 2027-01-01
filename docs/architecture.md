@@ -6,10 +6,12 @@
 | --- | --- |
 | Agent application | User consent, policy and identity, context selection, scheduling and execution routing |
 | Credential provider | Credential storage, OAuth token issuance/refresh/revocation, redaction and lifecycle |
-| Agent Connectors | Provider-neutral capability and invocation contracts; optional transport configuration, future reviewed providers |
+| Agent Connectors | Provider-neutral capability and invocation contracts and optional transport configuration |
 | Service adapter | Service-specific validation and protocol adaptation, under the application's authorization |
 | Independent consumer | Presents real capabilities and receipts, never assumes provider availability |
 
+The separate [read adapter package](read-adapters.md) maps these contracts to
+official GET requests or typed skills. The host executes them and owns consent.
 The core has no network, process launcher, secret storage, runtime discovery or
 scheduler. A feature exposes a contract, not a running transport. The host
 resolves a connection reference, performs authorization, obtains only
