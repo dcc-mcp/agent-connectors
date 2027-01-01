@@ -2,9 +2,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod channel;
 pub mod provider;
 pub mod synthetic;
 
+pub use channel::{
+    ChannelCapability, ChannelDeclaration, ChannelIdentity, ChannelProvider, DeliveryReceipt,
+    DeliveryStatus, Draft, InboundMessage, RouteDecision,
+};
 pub use provider::{
     redact_sensitive, AccountBinding, CapabilityDeclaration, ConnectionStatus, ErrorCode,
     EventDisposition, EventEnvelope, EventReceipt, InvocationPayload, Provider, ProviderManifest,

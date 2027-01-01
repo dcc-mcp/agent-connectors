@@ -38,6 +38,18 @@ agent-connectors = { path = "crates/agent-connectors", default-features = false,
 vx just check
 ```
 
+## Messaging channels
+
+The `channel` module provides an optional, provider-neutral contract and an
+offline vertical fixture for official messaging adapters: independent
+capability advertising with exact unsupported limitations, stable
+external-conversation-to-task identity mapping, bounded event deduplication,
+explicit send authorization, one delivery receipt mapped back to the same
+conversation, and uncertain-delivery readback. The [channel guide](docs/channels.md)
+documents the host boundary and acceptance limitations. Live provider
+integration requires separate scoped authorization and a disposable test
+account.
+
 ## Select a read adapter
 
 Enable only the applications used by the host. All provider features are off by default.
