@@ -45,9 +45,16 @@ fail closed with `ErrorCode::AccountMismatch` or `ErrorCode::Denied`.
 
 `advance_task_revision` makes previous drafts and sends fail with
 `ErrorCode::Conflict`. Duplicate events, redelivered messages and send retries
-never dispatch or send a second time. `MAX_EVENTS` (4096) and `DEDUP_WINDOW_S`
-(600) bound in-memory replay state; after the provider window lapses, the host
-must reconcile with durable history rather than rely on unlimited deduplication.
+never dispatch or send a second time. All replay keys include the complete
+provider-defined identity namespace, so distinct accounts, tenants,
+conversations and users do not collide.
+
+`MAX_EVENTS` (4096) bounds only the `events` map holding event-ID entries, and
+`DEDUP_WINDOW_S` (600) governs pruning of those entries. Message IDs, send
+records and receipt records are not bounded by these constants and may
+accumulate across windows in this in-memory fixture. The host owns durable
+replay history, lifecycle cleanup and reconciliation after the provider dedup
+window lapses; do not rely on unlimited provider-side deduplication.
 
 ## Host ownership and acceptance boundary
 

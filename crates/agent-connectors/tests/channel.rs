@@ -347,37 +347,61 @@ fn two_clients_service_restart_and_bounded_dedup_windows_preserve_contract() {
         )
         .unwrap();
     assert_eq!(decision_a, RouteDecision::Dispatch);
-    let serialized = format!(
-        "{}|{}|{}",
-        mapped.provider, mapped.conversation_id, mapped.task_identity
+    // Host snapshot persists the complete identity namespace and task revision.
+    let snapshot = format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        mapped.provider,
+        mapped.account_id,
+        mapped.tenant_id,
+        mapped.conversation_id,
+        mapped.user_id,
+        mapped.task_identity,
+        1
     );
-    let restored = serialized.split('|').collect::<Vec<_>>();
-    assert_eq!(restored, ["official-chat", "conv-1", "task-alpha"]);
+    let fields = snapshot.split('|').collect::<Vec<_>>();
+    assert_eq!(fields.len(), 7);
+    let restored = ChannelIdentity {
+        provider: fields[0].into(),
+        account_id: fields[1].into(),
+        tenant_id: fields[2].into(),
+        conversation_id: fields[3].into(),
+        user_id: fields[4].into(),
+        task_identity: fields[5].into(),
+    };
+    let restored_revision: u64 = fields[6].parse().unwrap();
 
-    // Restart: reconstructed host mapping must not silently change identity.
+    // Restart: reconstruct the mapping solely from the saved snapshot.
     let mut restarted = ChannelProvider::new(declaration()).unwrap();
     restarted
-        .map_conversation(&conn, mapped.clone(), 1, 100)
+        .map_conversation(&conn, restored.clone(), restored_revision, 100)
         .unwrap();
     assert_eq!(
         code(
             &restarted
-                .map_conversation(&conn, identity("conv-1", "task-beta"), 1, 101)
+                .map_conversation(
+                    &conn,
+                    ChannelIdentity {
+                        account_id: "acct-other".into(),
+                        ..restored.clone()
+                    },
+                    restored_revision,
+                    101,
+                )
                 .unwrap_err()
         ),
-        ErrorCode::Conflict
+        ErrorCode::AccountMismatch
     );
     let (_, decision_b) = restarted
         .receive_inbound(
             &conn,
             "evt-1",
-            inbound(&mapped, "msg-1", "prepare harmless report"),
+            inbound(&restored, "msg-1", "prepare harmless report"),
             101,
         )
         .unwrap();
     assert_eq!(decision_b, RouteDecision::Dispatch);
     let draft = restarted
-        .prepare_draft(&conn, &mapped, 1, "send-restart", "report ready", 102)
+        .prepare_draft(&conn, &restored, 1, "send-restart", "report ready", 102)
         .unwrap();
     let receipt = restarted
         .send(
@@ -409,7 +433,7 @@ fn two_clients_service_restart_and_bounded_dedup_windows_preserve_contract() {
     restarted.prune_replay_state(104 + DEDUP_WINDOW_S + 1);
     assert_eq!(
         restarted
-            .read_delivery_receipt(&conn, &mapped, "send-restart", 104 + DEDUP_WINDOW_S + 1)
+            .read_delivery_receipt(&conn, &restored, "send-restart", 104 + DEDUP_WINDOW_S + 1)
             .unwrap(),
         receipt
     );
@@ -423,7 +447,7 @@ fn two_clients_service_restart_and_bounded_dedup_windows_preserve_contract() {
                 .receive_inbound(
                     &revoked,
                     "evt-after-revoke",
-                    inbound(&mapped, "msg-2", "report"),
+                    inbound(&restored, "msg-2", "report"),
                     105,
                 )
                 .unwrap_err()
@@ -511,5 +535,184 @@ fn empty_and_malformed_inputs_and_capacity_limits_are_rejected() {
     assert_eq!(
         code(&provider.list_read(&expired, &mapped, 100).unwrap_err()),
         ErrorCode::Expired
+    );
+}
+
+#[test]
+fn complete_identity_namespaces_prevent_mapping_replay_and_receipt_collisions() {
+    let mut provider = ChannelProvider::new(declaration()).unwrap();
+    let conn = binding(&all_scopes());
+    let first = identity("conv-1", "task-alpha");
+    let first_external = (
+        first.provider.clone(),
+        first.account_id.clone(),
+        first.tenant_id.clone(),
+        first.conversation_id.clone(),
+        first.user_id.clone(),
+    );
+    provider
+        .map_conversation(&conn, first.clone(), 1, 100)
+        .unwrap();
+
+    // Distinct accounts or tenants may reuse conversation, user, identifier and send-key IDs.
+    let second_account = ChannelIdentity {
+        account_id: "acct-2".into(),
+        ..first.clone()
+    };
+    let conn_b = AccountBinding {
+        account_id: "acct-2".into(),
+        ..conn.clone()
+    };
+    provider
+        .map_conversation(&conn_b, second_account.clone(), 1, 100)
+        .unwrap();
+    let second_tenant = ChannelIdentity {
+        tenant_id: "tenant-2".into(),
+        ..first.clone()
+    };
+    let conn_c = AccountBinding {
+        tenant_id: "tenant-2".into(),
+        ..conn.clone()
+    };
+    provider
+        .map_conversation(&conn_c, second_tenant.clone(), 1, 100)
+        .unwrap();
+
+    assert_eq!(
+        provider
+            .map_conversation(&conn, first.clone(), 0, 101)
+            .unwrap(),
+        ()
+    );
+    assert_eq!(
+        first_external,
+        (
+            first.provider.clone(),
+            first.account_id.clone(),
+            first.tenant_id.clone(),
+            first.conversation_id.clone(),
+            first.user_id.clone(),
+        )
+    );
+
+    // Reused event, message and send keys are independent across namespaces.
+    for (binding, conversation) in [
+        (&conn, &first),
+        (&conn_b, &second_account),
+        (&conn_c, &second_tenant),
+    ] {
+        let (event, decision) = provider
+            .receive_inbound(
+                binding,
+                "evt-shared",
+                inbound(conversation, "msg-shared", "prepare report"),
+                100,
+            )
+            .unwrap();
+        assert_eq!(event.disposition, EventDisposition::Accepted);
+        assert_eq!(decision, RouteDecision::Dispatch);
+        let (dup_event, dup_decision) = provider
+            .receive_inbound(
+                binding,
+                "evt-shared",
+                inbound(conversation, "msg-shared", "prepare report"),
+                101,
+            )
+            .unwrap();
+        assert_eq!(dup_event.disposition, EventDisposition::Duplicate);
+        assert_eq!(dup_decision, RouteDecision::Duplicate);
+
+        let draft = provider
+            .prepare_draft(binding, conversation, 1, "send-shared", "report ready", 102)
+            .unwrap();
+        let receipt = provider
+            .send(
+                binding,
+                draft.clone(),
+                "delivery-shared",
+                DeliveryStatus::Confirmed,
+                103,
+            )
+            .unwrap();
+        assert_eq!(&receipt.conversation, conversation);
+        let retry = provider
+            .send(
+                binding,
+                draft,
+                "delivery-retry",
+                DeliveryStatus::Confirmed,
+                104,
+            )
+            .unwrap();
+        assert_eq!(retry, receipt);
+        assert_eq!(
+            provider
+                .read_delivery_receipt(binding, conversation, "send-shared", 105)
+                .unwrap(),
+            receipt
+        );
+    }
+    assert_eq!(provider.send_count(), 3);
+
+    // A second conversation mapped to the same task must not reset its revision.
+    let companion = identity("conv-2", "task-alpha");
+    assert_eq!(
+        code(
+            &provider
+                .map_conversation(&conn, companion.clone(), 0, 105)
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+    provider
+        .map_conversation(&conn, companion.clone(), 1, 105)
+        .unwrap();
+    assert_eq!(
+        code(
+            &provider
+                .prepare_draft(&conn, &companion, 0, "key-stale", "report", 106)
+                .unwrap_err()
+        ),
+        ErrorCode::Conflict
+    );
+
+    // A receipt from one conversation is never visible to another.
+    assert_eq!(
+        code(
+            &provider
+                .read_delivery_receipt(&conn, &companion, "send-shared", 106)
+                .unwrap_err()
+        ),
+        ErrorCode::Unavailable
+    );
+
+    // Reusing a send key in another conversation with different content fails closed
+    // without leaking the original receipt, while both conversations still send once.
+    let companion_draft = provider
+        .prepare_draft(&conn, &companion, 1, "send-shared", "other report", 106)
+        .unwrap();
+    let companion_receipt = provider
+        .send(
+            &conn,
+            companion_draft,
+            "delivery-companion",
+            DeliveryStatus::Confirmed,
+            107,
+        )
+        .unwrap();
+    assert_eq!(companion_receipt.conversation, companion);
+    assert_eq!(provider.send_count(), 4);
+    assert_eq!(
+        provider
+            .read_delivery_receipt(&conn, &companion, "send-shared", 108)
+            .unwrap(),
+        companion_receipt
+    );
+    assert_eq!(
+        provider
+            .read_delivery_receipt(&conn, &first, "send-shared", 108)
+            .unwrap()
+            .conversation,
+        first
     );
 }

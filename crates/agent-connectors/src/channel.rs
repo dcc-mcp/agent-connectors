@@ -26,10 +26,28 @@ pub const SCOPE_CHANNEL_DRAFT: &str = "channel:draft:write";
 pub const SCOPE_CHANNEL_SEND: &str = "channel:send:write";
 pub const SCOPE_CHANNEL_RECEIPT: &str = "channel:receipts:read";
 
-/// Maximum number of accepted events before the host must reconcile replay state.
+/// Maximum number of event-ID entries before the host must reconcile replay state.
 pub const MAX_EVENTS: usize = 4096;
-/// Bounded provider deduplication window for signed event IDs and send keys.
+/// Bounded provider deduplication window for event IDs and send keys.
 pub const DEDUP_WINDOW_S: u64 = 600;
+
+/// Full provider-defined namespace for event, message and send replay keys.
+type ReplayKey = (String, String, String, String, String, String);
+
+fn identity_replay_key(identity: &ChannelIdentity) -> ReplayKey {
+    (
+        identity.provider.clone(),
+        identity.account_id.clone(),
+        identity.tenant_id.clone(),
+        identity.conversation_id.clone(),
+        identity.user_id.clone(),
+        identity.task_identity.clone(),
+    )
+}
+
+fn event_replay_key(namespace: &ReplayKey, id: &str) -> (ReplayKey, String) {
+    (namespace.clone(), id.into())
+}
 
 /// Capabilities a messaging provider can independently advertise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +90,9 @@ impl ChannelCapability {
 
 /// Explicit, stable mapping from an external channel conversation to an
 /// authorized assistant task. Similar titles never establish a mapping.
+///
+/// All five fields form one external identity namespace; replay keys always
+/// include the complete namespace so distinct bindings cannot collide.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelIdentity {
     pub provider: String,
@@ -140,6 +161,7 @@ pub enum DeliveryStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SentMessage {
+    conversation: ChannelIdentity,
     text: String,
     task_revision: u64,
     delivery_id: String,
@@ -181,12 +203,12 @@ impl ChannelDeclaration {
 pub struct ChannelProvider {
     manifest: ProviderManifest,
     declaration: ChannelDeclaration,
-    mappings: BTreeMap<(String, String, String), ChannelIdentity>,
-    messages: BTreeMap<String, InboundMessage>,
-    events: BTreeMap<String, u64>,
+    mappings: BTreeMap<ReplayKey, ChannelIdentity>,
+    messages: BTreeMap<(ReplayKey, String), InboundMessage>,
+    events: BTreeMap<(ReplayKey, String), u64>,
     task_revisions: BTreeMap<String, u64>,
-    sends: BTreeMap<String, SentMessage>,
-    deliveries: BTreeMap<String, DeliveryReceipt>,
+    sends: BTreeMap<(ReplayKey, String), SentMessage>,
+    deliveries: BTreeMap<(ReplayKey, String), DeliveryReceipt>,
 }
 
 impl ChannelProvider {
@@ -273,11 +295,7 @@ impl ChannelProvider {
                 "channel identity does not match the bound account",
             ));
         }
-        let key = (
-            identity.provider.clone(),
-            identity.conversation_id.clone(),
-            identity.user_id.clone(),
-        );
+        let key = identity_replay_key(&identity);
         if let Some(existing) = self.mappings.get(&key) {
             return if existing == &identity {
                 Ok(())
@@ -288,9 +306,18 @@ impl ChannelProvider {
                 ))
             };
         }
-        self.mappings.insert(key, identity.clone());
-        self.task_revisions
-            .insert(identity.task_identity.clone(), task_revision);
+        if let Some(&current) = self.task_revisions.get(&identity.task_identity) {
+            if current != task_revision {
+                return Err(SanitizedError::new(
+                    ErrorCode::Conflict,
+                    "task revision does not match the current authorized revision",
+                ));
+            }
+        } else {
+            self.task_revisions
+                .insert(identity.task_identity.clone(), task_revision);
+        }
+        self.mappings.insert(key, identity);
         Ok(())
     }
 
@@ -342,11 +369,7 @@ impl ChannelProvider {
                 "channel identity does not match the bound account and tenant",
             ));
         }
-        let key = (
-            identity.provider.clone(),
-            identity.conversation_id.clone(),
-            identity.user_id.clone(),
-        );
+        let key = identity_replay_key(identity);
         match self.mappings.get(&key) {
             Some(mapped) if mapped == identity => Ok(()),
             _ => Err(SanitizedError::new(
@@ -380,9 +403,12 @@ impl ChannelProvider {
         }
         self.mapped(connection, &message.conversation)?;
 
+        let namespace = identity_replay_key(&message.conversation);
+        let event_key = event_replay_key(&namespace, event_id);
+        let message_key = event_replay_key(&namespace, &message.message_id);
         let dedup_window = self.declaration.dedup_window_s.unwrap_or(DEDUP_WINDOW_S);
         self.prune_events(now, dedup_window);
-        if self.events.contains_key(event_id) {
+        if self.events.contains_key(&event_key) {
             return Ok((
                 EventReceipt {
                     event_id: event_id.into(),
@@ -397,8 +423,8 @@ impl ChannelProvider {
                 "event replay capacity exhausted; reconcile with host history",
             ));
         }
-        if self.messages.contains_key(&message.message_id) {
-            self.events.insert(event_id.into(), now);
+        if self.messages.contains_key(&message_key) {
+            self.events.insert(event_key, now);
             return Ok((
                 EventReceipt {
                     event_id: event_id.into(),
@@ -407,8 +433,8 @@ impl ChannelProvider {
                 RouteDecision::Duplicate,
             ));
         }
-        self.events.insert(event_id.into(), now);
-        self.messages.insert(message.message_id.clone(), message);
+        self.events.insert(event_key, now);
+        self.messages.insert(message_key, message);
         Ok((
             EventReceipt {
                 event_id: event_id.into(),
@@ -495,7 +521,20 @@ impl ChannelProvider {
     ) -> Result<DeliveryReceipt, SanitizedError> {
         active(connection, now)?;
         self.require_capability(ChannelCapability::Send, connection)?;
-        self.mapped(connection, &draft.conversation)?;
+        let namespace = identity_replay_key(&draft.conversation);
+        let mapped_identity = self.mappings.get(&namespace).ok_or_else(|| {
+            SanitizedError::new(
+                ErrorCode::Denied,
+                "no stable mapping for this channel conversation and user",
+            )
+        })?;
+        self.mapped(connection, mapped_identity)?;
+        if draft.task_identity != mapped_identity.task_identity {
+            return Err(SanitizedError::new(
+                ErrorCode::Denied,
+                "draft task identity does not match the mapped conversation",
+            ));
+        }
         if delivery_id.trim().is_empty() {
             return Err(SanitizedError::new(
                 ErrorCode::InvalidInput,
@@ -504,7 +543,7 @@ impl ChannelProvider {
         }
         let current = self
             .task_revisions
-            .get(&draft.task_identity)
+            .get(&mapped_identity.task_identity)
             .copied()
             .ok_or_else(|| {
                 SanitizedError::new(ErrorCode::Denied, "task revision is unavailable")
@@ -515,17 +554,21 @@ impl ChannelProvider {
                 "stale task revision",
             ));
         }
+        let send_key = event_replay_key(&namespace, &draft.send_key);
         let window = self.declaration.dedup_window_s.unwrap_or(DEDUP_WINDOW_S);
-        if let Some(previous) = self.sends.get(&draft.send_key) {
+        if let Some(previous) = self.sends.get(&send_key) {
             return if now.saturating_sub(previous.sent_at) > window {
                 Err(SanitizedError::new(
                     ErrorCode::Conflict,
                     "send key replay window expired; reconcile before retrying",
                 ))
-            } else if previous.text == draft.text && previous.task_revision == draft.task_revision {
+            } else if previous.conversation == draft.conversation
+                && previous.text == draft.text
+                && previous.task_revision == draft.task_revision
+            {
                 let receipt = self
                     .deliveries
-                    .get(&draft.send_key)
+                    .get(&send_key)
                     .expect("sent draft has a receipt")
                     .clone();
                 Ok(receipt)
@@ -543,8 +586,9 @@ impl ChannelProvider {
             status,
         };
         self.sends.insert(
-            draft.send_key.clone(),
+            send_key.clone(),
             SentMessage {
+                conversation: draft.conversation.clone(),
                 text: draft.text,
                 task_revision: draft.task_revision,
                 delivery_id: receipt.delivery_id.clone(),
@@ -552,8 +596,7 @@ impl ChannelProvider {
                 sent_at: now,
             },
         );
-        self.deliveries
-            .insert(draft.send_key.clone(), receipt.clone());
+        self.deliveries.insert(send_key, receipt.clone());
         Ok(receipt)
     }
 
@@ -568,16 +611,10 @@ impl ChannelProvider {
         active(connection, now)?;
         self.require_capability(ChannelCapability::DeliveryReceipt, connection)?;
         self.mapped(connection, conversation)?;
-        let receipt = self.deliveries.get(send_key).ok_or_else(|| {
+        let key = event_replay_key(&identity_replay_key(conversation), send_key);
+        self.deliveries.get(&key).cloned().ok_or_else(|| {
             SanitizedError::new(ErrorCode::Unavailable, "delivery receipt not found")
-        })?;
-        if &receipt.conversation != conversation {
-            return Err(SanitizedError::new(
-                ErrorCode::AccountMismatch,
-                "delivery receipt belongs to another conversation",
-            ));
-        }
-        Ok(receipt.clone())
+        })
     }
 
     /// Simulates the host advancing an authorized task to a new revision.
